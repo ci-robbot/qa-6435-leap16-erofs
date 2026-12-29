@@ -1,0 +1,20 @@
+name: initrd
+on: {workflow_dispatch: {}}
+permissions: {contents: read}
+jobs:
+  list:
+    strategy: {fail-fast: false, matrix: {arm: [base, pr], n: [1, 2]}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: {GH_TOKEN: "${{ github.token }}", ARM: "${{ matrix.arm }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir ctx out; gh release download bin -R "$GITHUB_REPOSITORY" -p "kairos-init-$ARM.tar.gz"
+          tar -xzf kairos-init-$ARM.tar.gz -C ctx; cp Dockerfile ctx/
+          docker build -t q ctx > out/build.log 2>&1
+          docker run --rm --entrypoint sh q -c 'ls -lL /boot/initrd; head -c 6 /boot/initrd | od -An -tx1; cat /etc/dracut.conf.d/*.conf' > out/meta.txt
+          docker run --rm --entrypoint sh q -c 'lsinitrd /boot/initrd' > out/ls.txt
+          docker run --rm --entrypoint sh q -c 'rpm -qa | sort' > out/rpms.txt
+      - uses: actions/upload-artifact@v4
+        with: {name: "l-${{ matrix.arm }}-${{ matrix.n }}", path: out}
