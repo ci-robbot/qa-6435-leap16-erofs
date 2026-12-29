@@ -1,0 +1,38 @@
+name: qa
+on: {workflow_dispatch: {}}
+permissions: {contents: read}
+jobs:
+  e2e:
+    strategy: {fail-fast: false, matrix: {arm: [base, pr]}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: {GH_TOKEN: "${{ github.token }}", ARM: "${{ matrix.arm }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - name: tools
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo apt-get update -qq; sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf >/dev/null
+          sudo chmod 666 /dev/kvm
+      - name: image
+        run: |
+          mkdir ctx proof; gh release download bin -R "$GITHUB_REPOSITORY" -p "kairos-init-$ARM.tar.gz"
+          tar -xzf kairos-init-$ARM.tar.gz -C ctx; cp Dockerfile ctx/; sha256sum ctx/kairos-init
+          docker build -t qa:$ARM ctx > proof/build.log 2>&1 || { tail -60 proof/build.log; exit 1; }
+          docker run --rm --entrypoint sh qa:$ARM -c 'rpm -qa "kernel*" --qf "%{NAME}-%{VERSION}-%{RELEASE} %{SIZE}\n"; find /lib/modules -name "erofs.ko*"; ls /lib/modules; readlink -f /boot/vmlinuz /boot/initrd; ls -lL /boot/initrd; lsinitrd /boot/initrd | grep -c "\.ko"' 2>&1 | tee proof/0-image.txt
+          docker image inspect -f 'image bytes {{.Size}}' qa:$ARM | tee -a proof/0-image.txt
+      - name: iso
+        run: |
+          ssh-keygen -q -t ed25519 -N '' -C qa -f id; sed "s|@KEY@|$(cat id.pub)|" cc.tmpl > cc.yaml; mkdir -p out
+          docker run --rm --privileged -v /var/run/docker.sock:/var/run/docker.sock -v $PWD:/w quay.io/kairos/auroraboot:v4.9.3 build-iso --output /w/out --cloud-config /w/cc.yaml docker:qa:$ARM > proof/iso.log 2>&1 || { tail -40 proof/iso.log; exit 1; }
+          sudo chown -R $USER out; ls -la out
+      - name: boot, install, extension, reboot
+        run: mkdir -p /tmp/srv; cp qaerofs.sysext.raw /tmp/srv/; bash e2e.sh $ARM
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "proof-${{ matrix.arm }}", path: proof}
+  arm64-packages:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - run: |
+          docker run --rm opensuse/leap:16.0 sh -c 'uname -m; zypper -n -q install --no-recommends kernel-default kernel-default-extra >/tmp/z 2>&1; echo zypper rc=$?; tail -3 /tmp/z; rpm -q kernel-default kernel-default-extra; find /lib/modules /usr/lib/modules -name "erofs.ko*"|sort -u; rpm -qf $(find /usr/lib/modules -name "erofs.ko*"|head -1)'
